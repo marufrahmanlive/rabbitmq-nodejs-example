@@ -83,9 +83,21 @@ async function publishMessage(payload) {
       qty: 1,
       price: 1299.99,
       timestamp: new Date()
+    },
+    {
+      orderId: "ORD-002",
+      product: "Monitor",
+      qty: 2,
+      price: 399.99,
+      timestamp: new Date()
+    },
+    {
+      orderId: "ORD-003",
+      product: "Keyboard",
+      qty: 3,
+      price: 79.99,
+      timestamp: new Date()
     }
-    // { orderId: 'ORD-002', product: 'Monitor', qty: 2, price:  399.99, timestamp: new Date() },
-    // { orderId: 'ORD-003', product: 'Keyboard',qty: 3, price:   79.99, timestamp: new Date() },
   ];
 
   for (const order of orders) {

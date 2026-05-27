@@ -9,8 +9,10 @@ const {
   PREFETCH_COUNT
 } = require("./config");
 
-// Maximum number of times to retry a failed message before discarding
-const MAX_RETRIES = 3;
+// Dead-letter topology names
+const DLX_NAME = "order.dlx";
+const DLQ_NAME = "order.dlq";
+const DLX_ROUTING_KEY = "order.failed";
 /**
  * Sets up topology (same assertions as publisher — safe to call multiple times,
  * AMQP assertions are idempotent) then starts consuming.
@@ -46,6 +48,15 @@ async function startConsumer() {
   await channel.bindQueue(QUEUE_NAME, EXCHANGE_NAME, ROUTING_KEY);
   console.log(`[Consumer]   Binding ready`);
 
+  // ── Setup Dead-Letter Exchange / Queue ────────────────────────────────
+  console.log(
+    `[Consumer] Step 3.1 — ensure DLX: "${DLX_NAME}" and DLQ: "${DLQ_NAME}"`
+  );
+  await channel.assertExchange(DLX_NAME, "direct", EXCHANGE_OPTIONS);
+  await channel.assertQueue(DLQ_NAME, { durable: true });
+  await channel.bindQueue(DLQ_NAME, DLX_NAME, DLX_ROUTING_KEY);
+  console.log(`[Consumer]   DLX/DLQ ready`);
+
   // Limit unacknowledged messages per consumer (fair dispatch)
   await channel.prefetch(PREFETCH_COUNT);
 
@@ -62,8 +73,11 @@ async function startConsumer() {
     }
 
     try {
-      throw new Error("Simulated processing error"); // Uncomment to test error handling
       const content = JSON.parse(msg.content.toString());
+
+      if (["ORD-002", "ORD-003"].includes(content?.orderId)) {
+        throw new Error("Simulated processing error"); // Uncomment to test error handling
+      }
 
       console.log("─".repeat(50));
       console.log(`[Consumer] ✓ Message received`);
@@ -82,43 +96,12 @@ async function startConsumer() {
     } catch (err) {
       console.error(`[Consumer] ✗ Processing failed:`, err.message);
 
-      // Use a header on the message to track retry attempts. When a message
-      // fails, republish it with an incremented `x-retries` header up to
-      // `MAX_RETRIES`. After that, discard (nack with requeue=false).
-      const headers = (msg.properties && msg.properties.headers) || {};
-      const retries = Number(headers["x-retries"] || 0);
-
-      if (retries < MAX_RETRIES) {
-        const newHeaders = Object.assign({}, headers, {
-          "x-retries": retries + 1
-        });
-
-        // Republish the same payload back to the exchange with updated headers.
-        // Use the original routing key so it lands back on the same queue.
-        channel.publish(
-          EXCHANGE_NAME,
-          msg.fields.routingKey || ROUTING_KEY,
-          msg.content,
-          {
-            persistent: true,
-            headers: newHeaders
-          }
-        );
-
-        // ACK the original message so it is removed from the queue.
-        channel.ack(msg);
-        console.error(
-          `[Consumer]   Requeued — retry ${retries + 1}/${MAX_RETRIES}`
-        );
-      } else {
-        // Exceeded retries: discard the message (send to DLX if configured),
-        // by nack'ing with requeue=false. Alternatively you could `ack` and
-        // publish to a dedicated dead-letter queue.
-        channel.nack(msg, false, false);
-        console.error(
-          `[Consumer]   Discarded — exceeded ${MAX_RETRIES} retries`
-        );
-      }
+      // NACK without requeue — message will be routed to the queue's DLX/DLQ
+      // as configured in `QUEUE_OPTIONS` (x-dead-letter-exchange / routing key).
+      channel.nack(msg, false, false);
+      console.error(
+        `[Consumer]   NACK sent — message routed to DLQ (${DLQ_NAME})`
+      );
     }
   });
 }
